@@ -239,7 +239,10 @@ class ApiClient(
     // ---- chat / rooms ----
 
     suspend fun conversations(): List<Conversation> = get("/conversations")
-    suspend fun conversation(username: String): Conversation = get("/conversations/${enc(username)}?includeMessages=true")
+    // slskd answers 404 until the first message with a user is sent or received: that is an empty conversation, not an error.
+    suspend fun conversation(username: String): Conversation =
+        try { get("/conversations/${enc(username)}?includeMessages=true") }
+        catch (e: ApiException) { if (e.code == 404) Conversation(username = username) else throw e }
     suspend fun ackConversation(username: String) { call("PUT", "/conversations/${enc(username)}").discard() }
     suspend fun sendMessage(username: String, message: String) { call("POST", "/conversations/${enc(username)}", AppJson.encodeToString(message)).discard() }
     suspend fun deleteConversation(username: String) { call("DELETE", "/conversations/${enc(username)}").discard() }

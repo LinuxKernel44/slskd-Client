@@ -20,8 +20,8 @@ android {
         applicationId = "com.linuxkernel44.slskdclient"
         minSdk = 26
         targetSdk = 36
-        versionCode = 7
-        versionName = "1.1.3"
+        versionCode = 8
+        versionName = "1.1.4"
         androidResources.localeFilters += arrayOf("en")
     }
 
