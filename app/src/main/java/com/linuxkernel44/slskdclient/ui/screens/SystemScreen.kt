@@ -3,6 +3,9 @@ package com.linuxkernel44.slskdclient.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -306,37 +309,54 @@ private fun LogsTab(vm: AppVm) {
     }
     val listState = rememberLazyListState()
     val shown = live.filter { levelOk(it.level, level) }
-    LaunchedEffect(shown.size, mode) { if (mode == 0 && shown.isNotEmpty()) listState.scrollToItem(shown.size - 1) }
+    // Follow the newest line only while the user is at the bottom; scrolling up pauses it.
+    var follow by remember { mutableStateOf(true) }
+    LaunchedEffect(listState) {
+        androidx.compose.runtime.snapshotFlow { listState.isScrollInProgress to listState.canScrollForward }.collect { (scrolling, canFwd) -> if (scrolling) follow = !canFwd }
+    }
+    LaunchedEffect(shown.size, mode) { if (mode == 0 && follow && shown.isNotEmpty()) listState.scrollToItem(shown.size - 1) }
 
-    if (mode == 0) {
-        LazyColumn(state = listState, contentPadding = pagePadding(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            item { SystemHeader(vm) }
-            item { GlassSegmented(listOf("Live", "Files"), mode, { mode = it }, Modifier.fillMaxWidth()) }
-            item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+    // The title, tabs and filters live OUTSIDE the scrolling list so they stay on screen while the log scrolls.
+    Column(Modifier.fillMaxSize()) {
+        Column(Modifier.padding(top = sysStatusTop() + 12.dp, start = 18.dp, end = 18.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SystemHeader(vm)
+            GlassSegmented(listOf("Live", "Files"), mode, { mode = it }, Modifier.fillMaxWidth())
+            if (mode == 0) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 LEVELS.forEachIndexed { i, l -> GlassChip(l, level == i, { level = i }) }
                 Muted(status, size = 12.sp, modifier = Modifier.padding(start = 6.dp))
-            } }
-            if (shown.isEmpty()) item { Empty("Waiting for log lines…", R.drawable.ic_list) }
-            items(shown.size) { i -> LogLine(shown[i]) }
+            }
         }
-    } else {
-        val files = rememberPoll(api) { api.logFiles().sortedByDescending { it.name } }
-        LazyColumn(contentPadding = pagePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            item { SystemHeader(vm) }
-            item { GlassSegmented(listOf("Live", "Files"), mode, { mode = it }, Modifier.fillMaxWidth()) }
-            files.error?.let { item { ErrorBanner(it, files::refresh) } }
-            if (files.value == null && files.error == null) item { Loading() }
-            items(files.value.orEmpty(), key = { it.name }) { f ->
-                ItemCard(onClick = { openFile = f.name }) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        GIcon(R.drawable.ic_file, tint = LocalColors.current.accentA)
-                        Column(Modifier.weight(1f)) { Txt(f.name, size = 14.sp, maxLines = 1); Muted("${fmtBytes(f.length)} · ${fmtDateTime(f.modifiedAt)}", size = 12.sp) }
+        if (mode == 0) {
+            LazyColumn(Modifier.weight(1f), state = listState, contentPadding = belowHeaderPadding(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (shown.isEmpty()) item { Empty("Waiting for log lines…", R.drawable.ic_list) }
+                items(shown.size) { i -> LogLine(shown[i]) }
+            }
+        } else {
+            val files = rememberPoll(api) { api.logFiles().sortedByDescending { it.name } }
+            LazyColumn(Modifier.weight(1f), contentPadding = belowHeaderPadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                files.error?.let { item { ErrorBanner(it, files::refresh) } }
+                if (files.value == null && files.error == null) item { Loading() }
+                items(files.value.orEmpty(), key = { it.name }) { f ->
+                    ItemCard(onClick = { openFile = f.name }) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            GIcon(R.drawable.ic_file, tint = LocalColors.current.accentA)
+                            Column(Modifier.weight(1f)) { Txt(f.name, size = 14.sp, maxLines = 1); Muted("${fmtBytes(f.length)} · ${fmtDateTime(f.modifiedAt)}", size = 12.sp) }
+                        }
                     }
                 }
             }
         }
     }
 }
+
+@Composable
+private fun sysStatusTop() = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+
+/** Padding for a list that sits under a fixed header: no top inset, keep the bottom bar clearance. */
+@Composable
+private fun belowHeaderPadding() = androidx.compose.foundation.layout.PaddingValues(
+    start = 18.dp, end = 18.dp, top = 4.dp, bottom = pagePadding().calculateBottomPadding(),
+)
 
 private fun levelOk(l: String, min: Int): Boolean {
     val n = when (l.lowercase()) { "debug", "verbose", "dbg", "vrb" -> 0; "information", "info", "inf" -> 1; "warning", "warn", "wrn" -> 2; "error", "err", "fatal", "ftl" -> 3; else -> 1 }
@@ -358,18 +378,18 @@ private fun LogFileView(vm: AppVm, name: String, onBack: () -> Unit) {
     val api = vm.api ?: return
     val ctx = LocalContext.current
     val text = rememberPoll(name) { api.logFile(name).lines().takeLast(1500) }
-    LazyColumn(contentPadding = pagePadding(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                GlassIconButton(R.drawable.ic_chevron_left, "Back", onBack)
-                Txt(name, Modifier.weight(1f), size = 17.sp, weight = FontWeight.Bold, maxLines = 1)
-                GlassIconButton(R.drawable.ic_copy, "Copy", { ctx.copyToClipboard(name, text.value.orEmpty().joinToString("\n")); vm.say("Copied last ${text.value?.size ?: 0} lines") })
-            }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.padding(top = sysStatusTop() + 12.dp, start = 18.dp, end = 18.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            GlassIconButton(R.drawable.ic_chevron_left, "Back", onBack)
+            Txt(name, Modifier.weight(1f), size = 17.sp, weight = FontWeight.Bold, maxLines = 1)
+            GlassIconButton(R.drawable.ic_copy, "Copy", { ctx.copyToClipboard(name, text.value.orEmpty().joinToString("\n")); vm.say("Copied last ${text.value?.size ?: 0} lines") })
         }
-        text.error?.let { item { ErrorBanner(it, text::refresh) } }
-        if (text.value == null && text.error == null) item { Loading() }
-        item { Muted("Showing the last ${text.value?.size ?: 0} lines.", size = 12.sp) }
-        items(text.value.orEmpty().size) { i -> Txt(text.value!![i], size = 11.sp, mono = true) }
+        LazyColumn(Modifier.weight(1f), contentPadding = belowHeaderPadding(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            text.error?.let { item { ErrorBanner(it, text::refresh) } }
+            if (text.value == null && text.error == null) item { Loading() }
+            item { Muted("Showing the last ${text.value?.size ?: 0} lines.", size = 12.sp) }
+            items(text.value.orEmpty().size) { i -> Txt(text.value!![i], size = 11.sp, mono = true) }
+        }
     }
 }
 
